@@ -51,3 +51,98 @@ for name, balance in cur.fetchall():
     print(f"{name}: ${balance:,.2f}")
 
 conn.close()
+
+
+# BLOCK 2: Add a transactions table and a safe transfer function
+
+from datetime import datetime
+
+# Open a fresh connection (Block 1 closed its own).
+conn = sqlite3.connect(DB_NAME)
+conn.execute("PRAGMA foreign_keys = ON")
+
+# Table 3: every transfer between two accounts is logged here.
+# created_at = when the transfer was requested.
+# settled_at = when the money actually moved (we will use the gap later).
+
+conn.execute("""
+CREATE TABLE IF NOT EXISTS transactions (
+    txn_id          INTEGER PRIMARY KEY,
+    from_account_id INTEGER NOT NULL,
+    to_account_id   INTEGER NOT NULL,
+    amount_cents    INTEGER NOT NULL CHECK (amount_cents > 0),
+    created_at      TEXT NOT NULL,
+    settled_at      TEXT,
+    status          TEXT NOT NULL CHECK (status IN ('pending', 'settled')),
+    CHECK (from_account_id <> to_account_id),
+    FOREIGN KEY (from_account_id) REFERENCES accounts(account_id),
+    FOREIGN KEY (to_account_id)   REFERENCES accounts(account_id)
+)
+""")
+conn.commit()
+
+
+def get_account_id(conn, bank_name):
+    """Look up a bank's account id from the bank's name."""
+    row = conn.execute("""
+        SELECT a.account_id FROM accounts a
+        JOIN banks b ON b.bank_id = a.bank_id
+        WHERE b.name = ?
+    """, (bank_name,)).fetchone()
+    return row[0]
+
+
+def instant_transfer(conn, from_bank, to_bank, amount_cents, when):
+    """Move money between two banks and log it, all-or-nothing."""
+    from_id = get_account_id(conn, from_bank)
+    to_id = get_account_id(conn, to_bank)
+
+    # "with conn" makes the three steps below ONE unit of work:
+    # if all succeed, it saves; if any fails, it undoes all of them.
+
+    with conn:
+        conn.execute(
+            "UPDATE accounts SET balance_cents = balance_cents - ? WHERE account_id = ?",
+            (amount_cents, from_id))
+        conn.execute(
+            "UPDATE accounts SET balance_cents = balance_cents + ? WHERE account_id = ?",
+            (amount_cents, to_id))
+        conn.execute("""
+            INSERT INTO transactions
+                (from_account_id, to_account_id, amount_cents, created_at, settled_at, status)
+            VALUES (?, ?, ?, ?, ?, 'settled')
+        """, (from_id, to_id, amount_cents, when, when))
+
+
+# Trying it out
+now = datetime.now().isoformat(timespec="seconds")
+
+# 1) A normal transfer: Bank A sends $2,500.00 to Bank B.
+instant_transfer(conn, "Bank A", "Bank B", 250_000, now)
+print("Transfer 1 settled: Bank A -> Bank B, $2,500.00")
+
+# 2) A transfer that should FAIL: Bank C tries to send $5,000,000 but only has $1,000,000.
+try:
+    instant_transfer(conn, "Bank C", "Bank D", 500_000_000, now)
+except sqlite3.IntegrityError as err:
+    print("Transfer 2 rejected:", err)
+
+# 3) Show every balance, then run a reconciliation check.
+rows = conn.execute("""
+    SELECT b.name, a.balance_cents
+    FROM accounts a JOIN banks b ON b.bank_id = a.bank_id
+    ORDER BY b.name
+""").fetchall()
+
+total_cents = 0
+for name, cents in rows:
+    print(f"{name}: ${cents / 100:,.2f}")
+    total_cents += cents
+
+print(f"Total across all banks: ${total_cents / 100:,.2f}")
+print("Reconciliation OK:", total_cents == 6 * OPENING_BALANCE_CENTS)
+
+txn_count = conn.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]
+print("Transactions recorded:", txn_count)
+
+conn.close()
