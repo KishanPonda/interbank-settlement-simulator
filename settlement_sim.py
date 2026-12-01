@@ -146,3 +146,40 @@ txn_count = conn.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]
 print("Transactions recorded:", txn_count)
 
 conn.close()
+
+# ============================================================
+# BLOCK 3: The batch clock - when does a traditional transfer settle?
+# ============================================================
+from datetime import datetime, timedelta
+
+BATCH_HOUR = 17   # the daily batch runs at 5:00 pm (our assumption)
+
+
+def next_batch_time(created_at):
+    """Return the moment a transfer requested at `created_at` would settle."""
+    # Start with today's batch time (5:00 pm on the day of the request).
+    candidate = created_at.replace(hour=BATCH_HOUR, minute=0, second=0, microsecond=0)
+
+    # If the request came at or after the cutoff, it missed today's batch.
+    if created_at >= candidate:
+        candidate += timedelta(days=1)
+
+    # Batches only run on business days. weekday(): Mon=0 ... Sat=5, Sun=6.
+    while candidate.weekday() >= 5:
+        candidate += timedelta(days=1)
+
+    return candidate
+
+
+# --- Try it on four example requests ---
+examples = [
+    ("Tuesday 10:00 am",  datetime(2026, 11, 17, 10, 0)),
+    ("Tuesday 6:00 pm",   datetime(2026, 11, 17, 18, 0)),
+    ("Friday 6:00 pm",    datetime(2026, 11, 20, 18, 0)),
+    ("Saturday 12:00 pm", datetime(2026, 11, 21, 12, 0)),
+]
+
+for label, created in examples:
+    settles = next_batch_time(created)
+    hours = (settles - created).total_seconds() / 3600
+    print(f"{label:<18} -> settles {settles:%a %Y-%m-%d %H:%M}  ({hours:.0f} hours)")
