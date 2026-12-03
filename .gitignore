@@ -4,3 +4,4 @@ __pycache__/
 settlement_sim.db
 .env
 .vscode/
+.pytest_cache/
