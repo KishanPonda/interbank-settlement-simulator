@@ -164,3 +164,104 @@ for label, created in examples:
     settles = next_batch_time(created)
     hours = (settles - created).total_seconds() / 3600
     print(f"{label:<18} -> settles {settles:%a %Y-%m-%d %H:%M}  ({hours:.0f} hours)")
+
+
+
+# BLOCK 4: Batch transfers - pending first, settled at the batch
+
+conn = sqlite3.connect(DB_NAME)
+conn.execute("PRAGMA foreign_keys = ON")
+
+
+def batch_transfer(conn, from_bank, to_bank, amount_cents, requested_at):
+    """Record a transfer request as PENDING. No money moves yet."""
+    from_id = get_account_id(conn, from_bank)
+    to_id = get_account_id(conn, to_bank)
+    with conn:
+        conn.execute("""
+            INSERT INTO transactions
+                (from_account_id, to_account_id, amount_cents, created_at, settled_at, status)
+            VALUES (?, ?, ?, ?, NULL, 'pending')
+        """, (from_id, to_id, amount_cents, requested_at.isoformat(timespec="seconds")))
+
+
+def run_batch(conn, current_time):
+    """Settle every pending transfer whose batch time has arrived."""
+    pending = conn.execute("""
+        SELECT txn_id, from_account_id, to_account_id, amount_cents, created_at
+        FROM transactions WHERE status = 'pending'
+        ORDER BY txn_id
+    """).fetchall()
+
+    settled_count = 0
+    for txn_id, from_id, to_id, amount_cents, created_at in pending:
+        # Ask the batch clock when this transfer is due to settle.
+        scheduled = next_batch_time(datetime.fromisoformat(created_at))
+        if scheduled > current_time:
+            continue   # its batch hasn't run yet, so it stays pending
+
+        try:
+            with conn:   # all-or-nothing, same safety as Block 2
+                conn.execute(
+                    "UPDATE accounts SET balance_cents = balance_cents - ? WHERE account_id = ?",
+                    (amount_cents, from_id))
+                conn.execute(
+                    "UPDATE accounts SET balance_cents = balance_cents + ? WHERE account_id = ?",
+                    (amount_cents, to_id))
+                conn.execute(
+                    "UPDATE transactions SET status = 'settled', settled_at = ? WHERE txn_id = ?",
+                    (scheduled.isoformat(timespec="seconds"), txn_id))
+            settled_count += 1
+        except sqlite3.IntegrityError as err:
+            # For now a failed settlement stays pending; a later step adds a 'failed' status.
+            print(f"  Transfer {txn_id} could not settle: {err}")
+    return settled_count
+
+
+def show_status(conn, label):
+    """Print the pending count, every balance, and the reconciliation check."""
+    print(f"--- {label} ---")
+    pending = conn.execute(
+        "SELECT COUNT(*) FROM transactions WHERE status = 'pending'").fetchone()[0]
+    print("Pending transfers:", pending)
+    rows = conn.execute("""
+        SELECT b.name, a.balance_cents
+        FROM accounts a JOIN banks b ON b.bank_id = a.bank_id
+        ORDER BY b.name
+    """).fetchall()
+    total = 0
+    for name, cents in rows:
+        print(f"{name}: ${cents / 100:,.2f}")
+        total += cents
+    print(f"Total: ${total / 100:,.2f} | Reconciliation OK:",
+          total == 6 * OPENING_BALANCE_CENTS)
+
+
+# --- Demo: a weekend of waiting ---
+# Two requests: Friday 6:00 pm ($1,000.00) and Saturday noon ($2,000.00).
+batch_transfer(conn, "Bank A", "Bank B", 100_000, datetime(2026, 11, 20, 18, 0))
+batch_transfer(conn, "Bank C", "Bank D", 200_000, datetime(2026, 11, 21, 12, 0))
+show_status(conn, "After two requests (nothing has moved yet)")
+
+# Run the batch on Sunday noon: no business-day batch has happened.
+settled = run_batch(conn, datetime(2026, 11, 22, 12, 0))
+print(f"Sunday noon batch run: {settled} transfers settled")
+
+# Monday: a third request at 10:00 am ($500.00), then the 5:00 pm batch runs.
+batch_transfer(conn, "Bank E", "Bank F", 50_000, datetime(2026, 11, 23, 10, 0))
+settled = run_batch(conn, datetime(2026, 11, 23, 17, 0))
+print(f"Monday 5:00 pm batch run: {settled} transfers settled")
+show_status(conn, "After Monday's batch")
+
+# How long did each batch transfer wait?
+print("Delays for batch transfers:")
+rows = conn.execute("""
+    SELECT created_at, settled_at FROM transactions
+    WHERE status = 'settled' AND created_at <> settled_at
+    ORDER BY txn_id
+""").fetchall()
+for created, settled_at in rows:
+    hours = (datetime.fromisoformat(settled_at) - datetime.fromisoformat(created)).total_seconds() / 3600
+    print(f"{created} -> {settled_at} ({hours:.0f} hours)")
+
+conn.close()

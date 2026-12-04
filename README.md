@@ -15,3 +15,4 @@ model of any specific Canadian system.
 - [x] Step 2: transactions table, atomic transfers, reconciliation check
 - [x] Step 3: batch settlement clock (5 pm cutoff, business days only)
 - [x] Step 4: pytest tests for the batch clock (8 tests)
+- [x] Step 5: pending transfers and a batch run that settles them
