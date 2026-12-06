@@ -265,3 +265,28 @@ for created, settled_at in rows:
     print(f"{created} -> {settled_at} ({hours:.0f} hours)")
 
 conn.close()
+
+
+# BLOCK 5: Generate a synthetic week of transfers and summarize it
+
+from collections import Counter
+from traffic import generate_transfers
+
+week_start = datetime(2026, 11, 23)   # Monday at midnight
+transfers = generate_transfers(week_start, n_transfers=500, seed=42)
+
+print("Transfers generated:", len(transfers))
+print("First 3:")
+for t in transfers[:3]:
+    print(f"  {t['requested_at']:%a %H:%M}  {t['from_bank']} -> {t['to_bank']}  ${t['amount_cents'] / 100:,.2f}")
+
+# How many transfers per day?
+by_day = Counter(t["requested_at"].strftime("%a") for t in transfers)
+print("By day:", {d: by_day[d] for d in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]})
+
+# What share were requested during business hours (8 am to 5 pm)?
+busy = sum(1 for t in transfers if 8 <= t["requested_at"].hour < 17)
+print(f"Requested between 8 am and 5 pm: {busy / len(transfers):.0%}")
+
+total = sum(t["amount_cents"] for t in transfers)
+print(f"Total value: ${total / 100:,.2f}")
